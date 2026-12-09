@@ -260,7 +260,8 @@ export const RELEASES = ['clips3', 'clips2', 'clips']; // тома склада 
 // Версия движка карты: при смене сбрасываем yt-info/no-source/error, чтобы
 // починка клиентов YouTube сразу пересчитала дыру, а не ждала RETRY_DAYS.
 // unavailable не трогаем — снятый ролик от смены клиента не оживает.
-export const ENGINE = 6;
+// 7: страница без player URL и без превью — снятый ролик, не временный yt-info.
+export const ENGINE = 7;
 export const RETRYABLE_FAILS = ['yt-info', 'no-source', 'error'];
 // Four shards drained ~400 videos through one Penguin IP in 74 minutes on
 // 11.11; YouTube then returned a bot challenge to every remaining shard.
@@ -329,6 +330,10 @@ function ytErr(r){
 // не нужна. «Confirm you’re not a bot» сюда не входит: ролик на сайте играет,
 // это отказ web-клиента yt-dlp, не самого YouTube.
 export const DEAD_YT = /unavailable|private|removed|terminated|does not exist|not made this video available|not available in your country|confirm your age|this video is private|copyright/i;
+// Пустой player URL — у страницы нет плеера. Само по себе это ещё не «ролика
+// нет»: живой ролик с превью остаётся yt-info и повторяется. Превью 404 значит,
+// что измерять нечего, карточка играет наш файл.
+export const NO_PLAYER_URL = /no player url available/i;
 
 // web_safari даёт миниатюры перемотки (сверка копии). tv_samsung / visionos /
 // android_vr / tv_simply — текущие клиенты без входа (default yt-dlp master
@@ -380,16 +385,38 @@ export function mp4FileTruncated(file){
   } finally { closeSync(fd); }
 }
 
-export function settleYtInfo(attempts){
+export function settleYtInfo(attempts, opts = {}){
   let fallback = null, last = '';
+  const errors = [];
   for (const a of attempts || []){
     if (a && a.info){
       if (pickStoryboard(a.info)) return { info: a.info, client: a.client };
       if (!fallback && Number(a.info.duration) > 0) fallback = a;
-    } else if (a && a.error) last = a.error;
+    } else if (a && a.error) {
+      last = a.error;
+      errors.push(String(a.error));
+    }
   }
   if (fallback) return { info: fallback.info, client: fallback.client };
-  return { error: String(last).slice(0, 200), unavailable: DEAD_YT.test(last) };
+  // Любая попытка «ролика нет» сильнее позднего «No player URL»: иначе снятый
+  // ролик записывается как yt-info и дата остаётся белой до следующего cooldown.
+  const anyDead = errors.some((e) => DEAD_YT.test(e));
+  const onlyNoPlayer = errors.length > 0 && errors.every((e) => NO_PLAYER_URL.test(e));
+  const gone = opts.playerPage === false;
+  return { error: String(last).slice(0, 200), unavailable: anyDead || (onlyNoPlayer && gone) };
+}
+
+// Превью hqdefault есть только у ролика, который YouTube ещё знает.
+// 200 — страница жива, 404 — ролика нет, иной код — не решаем.
+export function playerPageStatus(id){
+  if (!isYt(id)) return null;
+  const url = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
+  const r = sh('curl', ['-sI', '-o', '/dev/null', '-w', '%{http_code}', '--retry', '1', '--max-time', '20',
+    ...(PROXY ? ['--proxy', PROXY] : []), url]);
+  const code = parseInt(String(r.stdout || '').trim(), 10);
+  if (code === 200) return true;
+  if (code === 404) return false;
+  return null;
 }
 
 export function ytInfo(id){
@@ -405,7 +432,11 @@ export function ytInfo(id){
     const last = attempts[attempts.length - 1];
     if (last.info && pickStoryboard(last.info)) break;
   }
-  return settleYtInfo(attempts);
+  const settled = settleYtInfo(attempts);
+  if (!settled.info && !settled.unavailable && NO_PLAYER_URL.test(settled.error || '') && playerPageStatus(id) === false) {
+    return { error: settled.error, unavailable: true };
+  }
+  return settled;
 }
 
 export function refreshMap(map){
