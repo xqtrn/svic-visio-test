@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: замок — робот спрашивает живой CMS, а не скопированный пароль
-        run: node --test tests/remux-uploads-live-cms.test.mjs
+        run: node --test tests/remux-uploads-live-cms.test.mjs tests/remux-uploads-network-retry.test.mjs
       - uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface

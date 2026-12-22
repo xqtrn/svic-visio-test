@@ -32,29 +32,56 @@ export function cmsOrigin(env = process.env) {
   return raw;
 }
 
+const TRANSIENT_HTTP = new Set([408, 429, 500, 502, 503, 504]);
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// All remote reads and idempotent writes use the same bounded retry policy.
+// A lost connection after transcription must not discard 20 minutes of work.
+async function retryRemote(operation, label, { safe = true, sleep = pause } = {}) {
+  const attempts = safe ? 3 : 1;
+  for (let n = 1; n <= attempts; n++) {
+    try { return await operation(); }
+    catch (error) {
+      const transient = error instanceof TypeError || error?.name === 'TimeoutError'
+        || error?.name === 'AbortError' || TRANSIENT_HTTP.has(error?.status);
+      if (!transient) throw error;
+      if (n === attempts) {
+        const reason = error?.cause?.code || error?.code || error?.message || String(error);
+        throw new Error(`${label}: ${reason} (attempt ${n}/${attempts})`, { cause: error });
+      }
+      console.warn(`[retry] ${label}: attempt ${n}/${attempts}`);
+      await sleep(500 * n);
+    }
+  }
+}
+
 export async function cmsCall(fetchImpl, { origin, key, method, path: apiPath, body } = {}) {
   if (!key) throw new Error('pipeline credentials missing');
-  const response = await fetchImpl(origin + apiPath, {
-    method,
-    headers: {
-      'x-internal-key': key,
-      accept: 'application/json',
-      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await response.text();
-  let payload = {};
-  if (text) {
-    try { payload = JSON.parse(text); }
-    catch { payload = { error: String(text).slice(0, 180) }; }
-  }
-  if (!response.ok) {
-    const error = new Error(payload.error || `CMS HTTP ${response.status}`);
-    error.status = response.status;
-    throw error;
-  }
-  return payload;
+  const safe = method === 'GET' || /\/finish$/.test(apiPath);
+  return retryRemote(async () => {
+    const response = await fetchImpl(origin + apiPath, {
+      method,
+      headers: {
+        'x-internal-key': key,
+        accept: 'application/json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await response.text();
+    let payload = {};
+    if (text) {
+      try { payload = JSON.parse(text); }
+      catch { payload = { error: String(text).slice(0, 180) }; }
+    }
+    if (!response.ok) {
+      const error = new Error(payload.error || `CMS HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
+    return payload;
+  }, `CMS ${method} ${apiPath.split('?')[0]}`, { safe });
 }
 
 export async function loadAssets(call, requestedId) {
@@ -113,19 +140,32 @@ function presign(method, key, expires = 900) {
   return `https://${HOST}${uri}?${cq}&X-Amz-Signature=${sig}`;
 }
 
-async function s3Get(key) {
-  const r = await fetch(presign('GET', key));
-  if (!r.ok) throw new Error(`S3 GET ${r.status}`);
-  return Buffer.from(await r.arrayBuffer());
+export async function s3Get(key, fetchImpl = fetch) {
+  return retryRemote(async () => {
+    const r = await fetchImpl(presign('GET', key), { signal: AbortSignal.timeout(180_000) });
+    if (!r.ok) {
+      const error = new Error(`S3 GET ${r.status}`);
+      error.status = r.status;
+      throw error;
+    }
+    return Buffer.from(await r.arrayBuffer());
+  }, 'S3 GET', { safe: true });
 }
 
-async function s3Put(key, body, contentType) {
-  const r = await fetch(presign('PUT', key), {
-    method: 'PUT',
-    body,
-    headers: { 'Content-Type': contentType },
-  });
-  if (!r.ok) throw new Error(`S3 PUT ${r.status}`);
+export async function s3Put(key, body, contentType, fetchImpl = fetch) {
+  return retryRemote(async () => {
+    const r = await fetchImpl(presign('PUT', key), {
+      method: 'PUT',
+      body,
+      headers: { 'Content-Type': contentType },
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (!r.ok) {
+      const error = new Error(`S3 PUT ${r.status}`);
+      error.status = r.status;
+      throw error;
+    }
+  }, 'S3 PUT', { safe: true });
 }
 
 const langCode = (language) => {
