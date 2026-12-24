@@ -144,3 +144,36 @@ jobs:
           done
           echo "=== masters=$OK failed=$FAIL ==="
           [ "$FAIL" = "0" ]
+      # ТИТРЫ ОТДЕЛЬНО ОТ ЗАПИСИ (2026-12-23): запись интервью кладёт в хранилище
+      # archive-clips, поэтому титры, приезжавшие только вместе с full-<id>.mp4, у
+      # новых интервью не появлялись вовсе. Список — страницы, где у ролика нет титров.
+      - name: interviews without captions
+        id: cc
+        if: ${{ !cancelled() }}
+        run: |
+          node --test scripts/interview-captions-plan.test.mjs
+          node scripts/interview-captions-plan.mjs
+      - name: fetch missing captions
+        if: ${{ !cancelled() && steps.cc.outputs.ids != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PENGUIN_SOCKS: ${{ secrets.PENGUIN_SOCKS }}
+          IDS: ${{ steps.cc.outputs.ids }}
+        run: |
+          TAG=$(node --input-type=module -e "import { UPLOAD_RELEASE } from './scripts/iv-covers-plan.mjs'; console.log(UPLOAD_RELEASE)")
+          LEFT=""
+          for VID in $IDS; do
+            rm -f cc.*.vtt "full-$VID.en.vtt"
+            sleep 8   # пауза перед YouTube: поток запросов включает анти-бот
+            yt-dlp --no-playlist --no-warnings --skip-download --js-runtimes node --proxy "$PENGUIN_SOCKS" \
+              --extractor-args "youtube:player_client=web_safari,tv_samsung,visionos,android_vr,tv_simply" \
+              --write-subs --write-auto-subs --sub-langs "en,en-orig,en-US,en-GB" --convert-subs vtt \
+              -o "cc.%(ext)s" "https://www.youtube.com/watch?v=$VID" || true
+            SUB=$(ls cc.en.vtt cc.en-*.vtt 2>/dev/null | head -1 || true)
+            # меньше двадцати строк на интервью — не титры, а обрывок
+            if [ -n "$SUB" ] && [ "$(grep -c -- '-->' "$SUB")" -ge 20 ]; then
+              mv "$SUB" "full-$VID.en.vtt"
+              if gh release upload "$TAG" "full-$VID.en.vtt" -R "$GITHUB_REPOSITORY" --clobber; then echo "титры выложены: $VID"; else LEFT="$LEFT $VID"; fi
+            else LEFT="$LEFT $VID"; fi
+          done
+          [ -z "$LEFT" ] || { echo "::error::титры не получены:$LEFT"; exit 1; }
