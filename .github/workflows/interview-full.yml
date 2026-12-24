@@ -98,7 +98,7 @@ jobs:
             # свои или автоматические. Забираем вместе с записью и кладём рядом, иначе
             # наш плеер честно не покажет кнопку CC, а зритель потеряет то, что было.
             rm -f subs.en.vtt "full-$VID.en.vtt"
-            yt-dlp --no-playlist --no-warnings --skip-download --js-runtimes node --proxy "$PENGUIN_SOCKS" \
+            yt-dlp -i --no-playlist --no-warnings --skip-download --js-runtimes node --proxy "$PENGUIN_SOCKS" \
               --extractor-args "youtube:player_client=web_safari,tv_samsung,visionos,android_vr,tv_simply" \
               --write-subs --write-auto-subs --sub-langs "en.*,en" --convert-subs vtt \
               -o "subs.%(ext)s" "https://www.youtube.com/watch?v=$VID" || echo "субтитров нет"
@@ -165,7 +165,9 @@ jobs:
           for VID in $IDS; do
             rm -f cc.*.vtt "full-$VID.en.vtt"
             sleep 8   # пауза перед YouTube: поток запросов включает анти-бот
-            yt-dlp --no-playlist --no-warnings --skip-download --js-runtimes node --proxy "$PENGUIN_SOCKS" \
+            # -i: YouTube отвечает 429 на одну дорожку (en) и отдаёт вторую (en-orig);
+            # без ключа первый отказ бросает и вторую (Redo, 23.12.2026)
+            yt-dlp -i --no-playlist --no-warnings --skip-download --js-runtimes node --proxy "$PENGUIN_SOCKS" \
               --extractor-args "youtube:player_client=web_safari,tv_samsung,visionos,android_vr,tv_simply" \
               --write-subs --write-auto-subs --sub-langs "en,en-orig,en-US,en-GB" --convert-subs vtt \
               -o "cc.%(ext)s" "https://www.youtube.com/watch?v=$VID" || true
