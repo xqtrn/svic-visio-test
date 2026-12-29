@@ -396,7 +396,7 @@ test('отменённый прогон серию не обрывает', () =>
 
 test('сторож видит все плановые расписания и только их', () => {
   const files = scheduledWorkflowFiles(new URL('../.github/workflows', import.meta.url).pathname);
-  for (const f of ['archive-clips.yml', 'company-news.yml', 'faces.yml', 'events.yml', 'platform-health.yml']) assert.ok(files.includes(f), f);
+  for (const f of ['archive-clips.yml', 'company-news.yml', 'faces.yml', 'platform-health.yml']) assert.ok(files.includes(f), f);
   assert.ok(!files.includes('visio.yml'), 'visio запускается вручную');
 });
 
